@@ -70,16 +70,38 @@ function parseArgs(argv) {
       process.stdout.write(usage());
       process.exit(0);
     }
-    if (arg === "--policy") args.policyFile = argv[++index];
-    else if (arg === "--lane") args.lanes.push(argv[++index]);
-    else if (arg === "--out") args.out = argv[++index];
-    else throw new Error(`Unknown argument: ${arg}`);
+    if (!["--policy", "--out", "--lane"].includes(arg)) throw new Error(`Unknown argument: ${arg}`);
+    const value = argv[++index];
+    if (!value?.trim() || value.startsWith("--")) throw new Error(`${arg} requires a value.`);
+    if (arg === "--lane") {
+      args.lanes.push(value);
+    } else {
+      const key = arg === "--policy" ? "policyFile" : "out";
+      if (args[key] !== undefined) throw new Error(`Specify ${arg} only once.`);
+      args[key] = value;
+    }
   }
   return args;
 }
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function checkInputs(files, lanes) {
+  // stat follows links and identifies hard links even when real paths differ.
+  const identities = new Set();
+  for (const file of files) {
+    const { dev, ino } = fs.statSync(file, { bigint: true });
+    const id = `${dev}:${ino}`;
+    if (identities.has(id)) {
+      throw new Error("Use distinct input files for the operator policy and each review lane.");
+    }
+    identities.add(id);
+  }
+  if (new Set(lanes.map(lane => lane.laneType)).size !== lanes.length) {
+    throw new Error("Specify each lane name only once.");
+  }
 }
 
 // Resolve existing ancestors too, so aliases through directory links are detected
@@ -158,8 +180,15 @@ function highestSeverity(findings) {
   }, "info");
 }
 
-function mergePolicy(input) {
-  const policy = input && typeof input === "object" ? input : {};
+function mergePolicy(policy) {
+  const size = policy?.requested_action?.size;
+  const limit = policy?.authority?.max_autonomous_action_size;
+  if (!Number.isFinite(size) || size <= 0) {
+    throw new Error("Operator policy requires a positive finite number for requested_action.size.");
+  }
+  if (!Number.isFinite(limit) || limit < 0) {
+    throw new Error("Operator policy requires a nonnegative finite number for authority.max_autonomous_action_size.");
+  }
   const uncertainty = policy.disposition_preferences?.uncertainty_action;
   if (uncertainty !== undefined && !["monitor", "small_test"].includes(uncertainty)) {
     throw new Error("uncertainty_action must be monitor or small_test.");
@@ -276,13 +305,6 @@ function normalizeLane(laneType, raw) {
   };
   lane.highest_severity = highestSeverity(lane.findings);
   return lane;
-}
-
-function loadLanes(laneSpecs) {
-  return laneSpecs.map((spec) => {
-    const parsed = parseLaneSpec(spec);
-    return normalizeLane(parsed.laneType, readJson(parsed.file));
-  });
 }
 
 function isSeriousAction(policy) {
@@ -594,11 +616,13 @@ function coordinate(policyInput, lanes) {
 function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
-    const inputFiles = args.lanes.map((spec) => parseLaneSpec(spec).file);
+    const specs = args.lanes.map(parseLaneSpec);
+    const inputFiles = specs.map(spec => spec.file);
     if (args.policyFile) inputFiles.push(args.policyFile);
     const output = args.out ? prepareOutput(args.out, inputFiles) : undefined;
-    const policy = args.policyFile ? readJson(args.policyFile) : DEFAULT_POLICY;
-    const lanes = loadLanes(args.lanes);
+    checkInputs(inputFiles, specs);
+    const policy = args.policyFile === undefined ? DEFAULT_POLICY : readJson(args.policyFile);
+    const lanes = specs.map(({ laneType, file }) => normalizeLane(laneType, readJson(file)));
     const result = coordinate(policy, lanes);
     if (output) writeJson(output, result);
     else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

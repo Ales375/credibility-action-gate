@@ -14,7 +14,7 @@ For automation, also establish the cadence, cumulative budget and period, paid-a
 
 Use [policy-template.json](policy-template.json) for field names, not as granted authority. Replace its example amounts, action and required checks with the operator's actual answers. Put non-waivable checks in existing `required_lanes` / `required_lanes_for_serious_action` entries or configured `hard_blocker_codes`, as described in [lane contracts](lane_contracts.md). Keep `uncertainty_action: "monitor"` unless the explicit small-test decision was made. Do not add new coordinator fields and assume they are enforced; notes can retain constraints whose enforcement lives elsewhere.
 
-Create private `policy.json` and lane files in the working directory, outside the installed skill. Produce lane decisions from material actually reviewed using [lane contracts](lane_contracts.md) and the relevant domain adapter. Missing or failed required work stays `missing` or `error`; do not copy favorable decisions from the bundled example. Independent lanes need distinct evidence or review work, not multiple restatements of one source. Keep case-specific evidence and detection detail private.
+Create a private `operator-policy.json` and a separate file per lane outside the installed skill. A review called `policy` goes in `policy-lane.json`. Produce lane decisions from material actually reviewed using [lane contracts](lane_contracts.md) and the relevant domain adapter. Missing or failed required work stays `missing` or `error`; do not copy favorable decisions from the bundled example. Independent lanes need distinct evidence or review work, not multiple restatements of one source. Keep case-specific evidence and detection detail private.
 
 Summarize the draft in ordinary language: the proposed action, per-action cap, required checks, uncertainty choice, repeat rule, human approval scope, and which external controls enforce cumulative or scheduling limits. Ask the operator to approve or correct that policy summary. A draft, coordinator success, or eligible disposition does not itself authorize a wallet action or accept terms.
 
@@ -23,7 +23,7 @@ Summarize the draft in ordinary language: the proposed action, per-action cap, r
 With approved policy and current reviews, run from the installed skill directory, using absolute paths for the private files:
 
 ```sh
-node scripts/credibility-coordinator.mjs --policy /work/policy.json --lane evidence=/work/evidence.json --lane external_context=/work/external-context.json --lane graph_history=/work/graph-history.json --out /work/disposition.json
+node scripts/credibility-coordinator.mjs --policy /work/operator-policy.json --lane evidence=/work/evidence.json --lane external_context=/work/external-context.json --lane graph_history=/work/graph-history.json --out /work/disposition.json
 ```
 
 Include every additional required lane. Require a successful exit and a fresh result for this invocation. An error, missing runtime or stale output supplies no eligibility. If Node.js is unavailable in the current environment, explain that the deterministic gate has not run and keep the proposed action pending; do not ask the operator to hand-edit files or substitute a narrative disposition.
