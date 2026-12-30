@@ -21,7 +21,7 @@ function writeJson(dir, name, value) {
 
 function runCase({ policy, lanes }) {
   const dir = tempDir();
-  const policyFile = writeJson(dir, "policy.json", policy);
+  const policyFile = writeJson(dir, "operator-policy.json", policy);
   const args = [SCRIPT, "--policy", policyFile];
   for (const [name, lane] of Object.entries(lanes)) {
     args.push("--lane", `${name}=${writeJson(dir, `${name}.json`, lane)}`);
@@ -32,7 +32,7 @@ function runCase({ policy, lanes }) {
 
 function runCaseExpectError({ policy, lanes }) {
   const dir = tempDir();
-  const policyFile = writeJson(dir, "policy.json", policy);
+  const policyFile = writeJson(dir, "operator-policy.json", policy);
   const args = [SCRIPT, "--policy", policyFile];
   for (const [name, lane] of Object.entries(lanes)) {
     args.push("--lane", `${name}=${writeJson(dir, `${name}.json`, lane)}`);
@@ -306,8 +306,89 @@ function outputCase() {
   const args = [SCRIPT, "--policy", policy, "--lane", `evidence=${evidence}`,
     "--lane", `external_context=${external}`, "--lane", `graph_history=${graph}`];
   const run = (target = out, preload) => spawnSync(process.execPath, [...(preload ? ["--import", pathToFileURL(preload).href] : []), ...args, "--out", target], { encoding: "utf8" });
-  return { dir, policy, evidence, out, run };
+  return { dir, policy, evidence, out, run, args };
 }
+
+test("overwritten operator policy fails; separate policy lane recovers the exact gift", () => {
+  const c = outputCase();
+  const plan = basePolicy({
+    requested_action: { size: 5, unit: "USDC", is_repeat_action: false },
+    authority: { max_autonomous_action_size: 5 },
+    required_lanes: ["evidence", "external_context", "graph_history", "policy"],
+  });
+  const review = { lane_type: "policy", status: "completed", confidence: "high", findings: [], decision: {} };
+  assert.equal(c.run().status, 0);
+  writeJson(c.dir, "policy.json", plan);
+  // A generator using the lane name as a basename overwrote the policy.
+  const same = writeJson(c.dir, "policy.json", review);
+  c.args.push("--lane", `policy=${same}`);
+  const failed = c.run();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /distinct input files/);
+  assert.equal(failed.stdout, "");
+  assert.deepEqual(JSON.parse(fs.readFileSync(same)), review);
+  assert.equal(fs.existsSync(c.out), false);
+  c.args[2] = writeJson(c.dir, "operator-policy.json", plan);
+  assert.equal(c.run().status, 0);
+  const recovered = JSON.parse(fs.readFileSync(c.out));
+  assert.equal(recovered.disposition, "eligible_for_full_policy_action");
+  assert.equal(recovered.policy.requested_action.size, 5);
+  assert.equal(recovered.policy.requested_action.unit, "USDC");
+  assert.equal(recovered.policy.requested_action.is_repeat_action, false);
+  assert.equal(recovered.policy.authority.max_autonomous_action_size, 5);
+  assert.equal(recovered.maximum_recommended_size, 5);
+});
+
+test("reject policy aliases and duplicate reviews with or without an output file", () => {
+  const c = outputCase();
+  const hard = path.join(c.dir, "linked.json");
+  fs.linkSync(c.policy, hard);
+  const alias = path.join(c.dir, "alias");
+  fs.symlinkSync(c.dir, alias, process.platform === "win32" ? "junction" : "dir");
+  for (const spec of [`policy=${hard}`, `policy=${path.join(alias, "policy.json")}`, `other=${c.evidence}`]) {
+    const result = spawnSync(process.execPath, [...c.args, "--lane", spec], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /distinct input files/);
+    assert.equal(result.stdout, "");
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(hard)), basePolicy());
+  c.args.push("--lane", `evidence=${writeJson(c.dir, "another.json", cleanEvidence)}`);
+  assert.equal(c.run().status, 1);
+});
+
+test("an explicit policy must supply valid numbers; stale eligibility never survives", () => {
+  const c = outputCase();
+  for (const bad of [null, [], { lane_type: "policy" },
+    ...[undefined, null, "5", false, [], -1].flatMap(value => [
+      basePolicy({ requested_action: { size: value } }),
+      basePolicy({ authority: { max_autonomous_action_size: value } }),
+    ]), basePolicy({ requested_action: { size: 0 } })]) {
+    writeJson(c.dir, "policy.json", basePolicy());
+    assert.equal(c.run().status, 0);
+    writeJson(c.dir, "policy.json", bad);
+    const result = c.run();
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(fs.existsSync(c.out), false);
+  }
+  writeJson(c.dir, "policy.json", basePolicy({ authority: { max_autonomous_action_size: 0 } }));
+  assert.equal(c.run().status, 0);
+  const blocked = JSON.parse(fs.readFileSync(c.out));
+  assert.equal(blocked.disposition, "blocked_by_operator_or_legal_policy");
+  assert.equal(blocked.maximum_recommended_size, 0);
+});
+
+test("only deliberate omission uses the default policy", () => {
+  const c = outputCase();
+  const bare = [SCRIPT, ...c.args.slice(3)];
+  const result = JSON.parse(execFileSync(process.execPath, bare, { encoding: "utf8" }));
+  assert.equal(result.policy.policy_name, "default-policy");
+  for (const options of [["--policy"], ["--policy", ""], ["--out", "--policy"], ["--policy", c.policy, "--policy", c.policy]]) {
+    const rejected = spawnSync(process.execPath, [...bare, ...options], { encoding: "utf8", cwd: c.dir });
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, "");
+  }
+});
 
 test("successful output then malformed review removes stale eligibility", () => {
   const c = outputCase();
